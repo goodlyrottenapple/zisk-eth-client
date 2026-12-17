@@ -11,8 +11,11 @@
 //! LEAF_ACCT     0x02 | u32 storage | 0xa0 code_hash[32] | u8 n | rlp(nonce) rlp(balance) (n bytes) | path
 //! LEAF_STORAGE  0x03 | value[32] big-endian | path
 //! DIGEST        0xa0 | hash[32]
-//! path          u8 nibble_count | packed nibbles, first nibble in the high half
+//! path          u8 nibble_count | packed nibbles, last nibble in the low half
 //! ```
+//!
+//! A path is right-aligned: an odd nibble count leaves the high half of the first byte as
+//! zero padding, so a leaf's path sits on the same byte grid as the key it ends.
 //!
 //! The walk starts at the parent header's state root and follows branch children and
 //! extension targets through the node list, indexed by `keccak256(rlp)`. A referenced hash
@@ -182,15 +185,18 @@ impl<'a> OffsetTrie<'a> {
     }
 }
 
-/// `u8 nibble_count | packed nibbles`, first nibble in the high half of each byte, the
-/// `category/core/nibble.h` convention.
+/// `u8 nibble_count | packed nibbles`, two to a byte with the earlier one in the high half
+/// (the `category/core/nibble.h` convention), right-aligned: an odd count puts its first
+/// nibble alone in the low half of the first byte.
 pub fn pack_path(path: &Nibbles) -> Result<Vec<u8>> {
     let n = u8::try_from(path.len()).map_err(|_| Error::Overflow("path length"))?;
     let mut out = Vec::with_capacity(1 + path.len().div_ceil(2));
     out.push(n);
     let nibbles: Vec<u8> = path.to_vec();
-    for pair in nibbles.chunks(2) {
-        out.push((pair[0] << 4) | pair.get(1).copied().unwrap_or(0));
+    let (lead, pairs) = nibbles.split_at(nibbles.len() % 2);
+    out.extend_from_slice(lead);
+    for pair in pairs.chunks_exact(2) {
+        out.push((pair[0] << 4) | pair[1]);
     }
     Ok(out)
 }
@@ -201,9 +207,11 @@ mod tests {
     use alloy_rlp::Encodable;
 
     #[test]
-    fn path_packing_is_high_nibble_first_with_count_prefix() {
-        let path = Nibbles::from_nibbles([0xa, 0xb, 0xc]);
-        assert_eq!(pack_path(&path).unwrap(), vec![3, 0xab, 0xc0]);
+    fn path_packing_is_right_aligned_with_count_prefix() {
+        let odd = Nibbles::from_nibbles([0xa, 0xb, 0xc]);
+        assert_eq!(pack_path(&odd).unwrap(), vec![3, 0x0a, 0xbc]);
+        let even = Nibbles::from_nibbles([0xa, 0xb, 0xc, 0xd]);
+        assert_eq!(pack_path(&even).unwrap(), vec![4, 0xab, 0xcd]);
         assert_eq!(pack_path(&Nibbles::default()).unwrap(), vec![0]);
     }
 
